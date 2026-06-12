@@ -18,9 +18,9 @@ const int SERVO_MIN_ANGLE = 0;
 const int SERVO_MAX_ANGLE = 180;
 const int SERVO_CENTER_ANGLE = 90;
 const int TRACK_STEP = 1;
-const int SEARCH_STEP = 2;
-const unsigned long TRACK_INTERVAL_MS = 55;
-const unsigned long SEARCH_INTERVAL_MS = 70;
+const int SEARCH_STEP = 1;
+const unsigned long TRACK_INTERVAL_MS = 80;
+const unsigned long SEARCH_INTERVAL_MS = 120;
 const unsigned long COMMAND_TIMEOUT_MS = 2500;
 const bool ENABLE_SEARCH_SWEEP = true; // Sweep while searching for the locked face.
 
@@ -213,6 +213,7 @@ void loop() {
 
   yield();
 }
+
 
 
 
