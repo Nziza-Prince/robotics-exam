@@ -1,39 +1,28 @@
-#define USE_US_TIMER
+// Remove USE_US_TIMER — it breaks ESP8266 Servo timing.
 #include <ESP8266WiFi.h>
 #include <PubSubClient.h>
 #include <Servo.h>
 
 // Wi-Fi settings
-const char* WIFI_SSID = "Peace And Love Ploclaimers";
-const char* WIFI_PASSWORD = "loveisthekey";
-
+const char* WIFI_SSID = "EdNet";
+const char* WIFI_PASSWORD = "Huawei@123";
 // MQTT settings
 const char* MQTT_SERVER = "157.173.101.159";
 const uint16_t MQTT_PORT = 1883;
 const char* MQTT_TOPIC = "vision/nziza313/movement";
-const char* MQTT_CLIENT_ID_PREFIX = "nziza313";
-const IPAddress MQTT_FALLBACK_IPS[] = {
-  IPAddress(3, 126, 147, 153),
-  IPAddress(3, 124, 122, 176),
-  IPAddress(18, 197, 232, 142),
-  IPAddress(3, 123, 123, 192),
-  IPAddress(3, 120, 204, 188)
-};
-const uint8_t MQTT_FALLBACK_IP_COUNT =
-    sizeof(MQTT_FALLBACK_IPS) / sizeof(MQTT_FALLBACK_IPS[0]);
+const char* MQTT_CLIENT_ID = "nziza313-face-servo";
 
 // Servo configuration
 const uint8_t SERVO_PIN = 14; // D5
 const int SERVO_MIN_ANGLE = 0;
 const int SERVO_MAX_ANGLE = 180;
 const int SERVO_CENTER_ANGLE = 90;
-const int SERVO_MIN_PULSE_US = 500;
-const int SERVO_MAX_PULSE_US = 2400;
-const float TRACK_STEP = 0.35f;
-const float SCAN_STEP = 0.50f;
-const unsigned long TRACK_INTERVAL_MS = 18;
-const unsigned long SCAN_INTERVAL_MS = 24;
-const unsigned long COMMAND_TIMEOUT_MS = 800;
+const int TRACK_STEP = 1;
+const int SEARCH_STEP = 2;
+const unsigned long TRACK_INTERVAL_MS = 55;
+const unsigned long SEARCH_INTERVAL_MS = 70;
+const unsigned long COMMAND_TIMEOUT_MS = 2500;
+const bool ENABLE_SEARCH_SWEEP = true; // Sweep while searching for the locked face.
 
 const bool REVERSE_SERVO = true;
 
@@ -42,8 +31,7 @@ enum MovementCommand {
   CMD_LEFT,
   CMD_RIGHT,
   CMD_CENTER,
-  CMD_HOME,
-  CMD_SCAN
+  CMD_SEARCH
 };
 
 WiFiClient wifiClient;
@@ -51,30 +39,18 @@ PubSubClient mqttClient(wifiClient);
 Servo panServo;
 
 MovementCommand currentCommand = CMD_IDLE;
-float servoAngle = SERVO_CENTER_ANGLE;
+int servoAngle = SERVO_CENTER_ANGLE;
 int sweepDirection = 1;
 unsigned long lastMoveAt = 0;
 unsigned long lastReconnectAttempt = 0;
 unsigned long lastCommandAt = 0;
-String mqttClientId = "";
 
 // --- Core Logic ---
 
-int angleToPulse(float angle) {
-  float normalized =
-      (angle - SERVO_MIN_ANGLE) /
-      float(SERVO_MAX_ANGLE - SERVO_MIN_ANGLE);
-
-  return SERVO_MIN_PULSE_US +
-      int((normalized * (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US)) + 0.5f);
-}
-
-void setServoAngle(float angle) {
-  if (angle < SERVO_MIN_ANGLE) angle = SERVO_MIN_ANGLE;
-  if (angle > SERVO_MAX_ANGLE) angle = SERVO_MAX_ANGLE;
-
+void setServoAngle(int angle) {
+  angle = constrain(angle, SERVO_MIN_ANGLE, SERVO_MAX_ANGLE);
   servoAngle = angle;
-  panServo.writeMicroseconds(angleToPulse(servoAngle));
+  panServo.write(servoAngle);
 }
 
 void applyTrackingStep(int logicalDirection) {
@@ -94,8 +70,7 @@ MovementCommand parseCommand(String message) {
   if (message == "LEFT") return CMD_LEFT;
   if (message == "RIGHT") return CMD_RIGHT;
   if (message == "CENTER") return CMD_CENTER;
-  if (message == "HOME") return CMD_HOME;
-  if (message == "SCAN") return CMD_SCAN;
+  if (message == "SEARCH" || message == "SCAN") return CMD_SEARCH;
   return CMD_IDLE;
 }
 
@@ -107,10 +82,11 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     message += (char)payload[i];
   }
 
-  currentCommand = parseCommand(message);
+  MovementCommand newCmd = parseCommand(message);
+  currentCommand = newCmd;
   lastCommandAt = millis();
 
-  Serial.print("[MQTT] Recieved: ");
+  Serial.print("[MQTT] Received: ");
   Serial.println(message);
 }
 
@@ -136,8 +112,6 @@ void connectWiFi() {
 
   Serial.print("[WiFi] Connecting");
   WiFi.mode(WIFI_STA);
-  WiFi.persistent(false);
-  WiFi.setAutoReconnect(true);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
   unsigned long start = millis();
@@ -148,15 +122,6 @@ void connectWiFi() {
 
   if (WiFi.status() == WL_CONNECTED) {
     Serial.println("\n[WiFi] Connected");
-    Serial.print("[WiFi] IP: ");
-    Serial.println(WiFi.localIP());
-    Serial.print("[WiFi] Gateway: ");
-    Serial.println(WiFi.gatewayIP());
-    Serial.print("[WiFi] DNS: ");
-    Serial.println(WiFi.dnsIP());
-    Serial.print("[WiFi] RSSI: ");
-    Serial.print(WiFi.RSSI());
-    Serial.println(" dBm");
   } else {
     Serial.println("\n[WiFi] Failed");
   }
@@ -164,61 +129,12 @@ void connectWiFi() {
 
 bool connectMqtt() {
   if (mqttClient.connected()) return true;
-  if (WiFi.status() != WL_CONNECTED) return false;
 
   if (millis() - lastReconnectAttempt < 5000) return false;
   lastReconnectAttempt = millis();
 
-  IPAddress brokerIp;
-  bool dnsResolved = false;
-  bool connectedProbe = false;
-
-  Serial.print("[MQTT] Resolving ");
-  Serial.print(MQTT_SERVER);
-  Serial.print("...");
-  if (WiFi.hostByName(MQTT_SERVER, brokerIp)) {
-    dnsResolved = true;
-    Serial.print(" ");
-    Serial.println(brokerIp);
-  } else {
-    Serial.println(" DNS failed");
-  }
-
-  for (uint8_t attempt = 0; attempt <= MQTT_FALLBACK_IP_COUNT; attempt++) {
-    if (!dnsResolved || attempt > 0) {
-      uint8_t fallbackIndex = dnsResolved ? attempt - 1 : attempt;
-      if (fallbackIndex >= MQTT_FALLBACK_IP_COUNT) {
-        break;
-      }
-      brokerIp = MQTT_FALLBACK_IPS[fallbackIndex];
-      Serial.print("[MQTT] DNS fallback IP ");
-      Serial.println(brokerIp);
-    }
-
-    WiFiClient probe;
-    Serial.print("[MQTT] TCP probe ");
-    Serial.print(brokerIp);
-    Serial.print(":");
-    Serial.print(MQTT_PORT);
-    Serial.print("...");
-    if (probe.connect(brokerIp, MQTT_PORT)) {
-      Serial.println(" ok");
-      probe.stop();
-      connectedProbe = true;
-      break;
-    }
-
-    Serial.println(" failed");
-    probe.stop();
-  }
-
-  if (!connectedProbe) return false;
-
-  mqttClient.setServer(brokerIp, MQTT_PORT);
-  Serial.print("[MQTT] Connecting as ");
-  Serial.print(mqttClientId);
-  Serial.print("...");
-  if (!mqttClient.connect(mqttClientId.c_str())) {
+  Serial.print("[MQTT] Connecting...");
+  if (!mqttClient.connect(MQTT_CLIENT_ID)) {
     Serial.print(" Failed, rc=");
     Serial.println(mqttClient.state());
     return false;
@@ -226,6 +142,8 @@ bool connectMqtt() {
 
   Serial.println(" Connected");
   mqttClient.subscribe(MQTT_TOPIC);
+  Serial.print("[MQTT] Subscribed: ");
+  Serial.println(MQTT_TOPIC);
   return true;
 }
 
@@ -239,21 +157,21 @@ void handleServo() {
     currentCommand = CMD_IDLE;
   }
 
-  if (currentCommand == CMD_CENTER || currentCommand == CMD_IDLE) {
-    return;
-  }
-
-  if (currentCommand == CMD_HOME) {
-    setServoAngle(SERVO_CENTER_ANGLE);
+  if (currentCommand == CMD_CENTER) {
+    // Hold current angle — stop sweep/track without jumping to a fixed position.
     currentCommand = CMD_IDLE;
     return;
   }
 
-  if (currentCommand == CMD_SCAN) {
-    if (now - lastMoveAt < SCAN_INTERVAL_MS) return;
+  if (currentCommand == CMD_SEARCH) {
+    if (!ENABLE_SEARCH_SWEEP) {
+      currentCommand = CMD_IDLE;
+      return;
+    }
+    if (now - lastMoveAt < SEARCH_INTERVAL_MS) return;
     lastMoveAt = now;
 
-    setServoAngle(servoAngle + (sweepDirection * SCAN_STEP));
+    setServoAngle(servoAngle + (sweepDirection * SEARCH_STEP));
     if (servoAngle >= SERVO_MAX_ANGLE) sweepDirection = -1;
     if (servoAngle <= SERVO_MIN_ANGLE) sweepDirection = 1;
     return;
@@ -272,12 +190,9 @@ void handleServo() {
 void setup() {
   Serial.begin(115200);
   delay(10);
-  Serial.println("\n[SYS] Nziza Face-Servo Initializing...");
-  mqttClientId = String(MQTT_CLIENT_ID_PREFIX) + "-" + String(ESP.getChipId(), HEX);
-  Serial.print("[MQTT] Client ID: ");
-  Serial.println(mqttClientId);
+  Serial.println("\n[SYS] Team Zed Face-Servo Initializing...");
 
-  panServo.attach(SERVO_PIN, SERVO_MIN_PULSE_US, SERVO_MAX_PULSE_US);
+  panServo.attach(SERVO_PIN);
   setServoAngle(SERVO_CENTER_ANGLE);
 
   mqttClient.setServer(MQTT_SERVER, MQTT_PORT);
@@ -298,5 +213,8 @@ void loop() {
 
   yield();
 }
+
+
+
 
 

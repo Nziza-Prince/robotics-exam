@@ -919,7 +919,7 @@ def parse_args() -> argparse.Namespace:
         default=0.25,
         help="Minimum seconds between dashboard status MQTT messages.",
     )
-    parser.add_argument("--camera-index", type=int, default=1, help="OpenCV camera index.")
+    parser.add_argument("--camera-index", "--camera", dest="camera_index", type=int, default=1, help="OpenCV camera index.")
     parser.add_argument("--camera-width", type=int, default=DEFAULT_CAMERA_WIDTH, help="Requested camera width.")
     parser.add_argument("--camera-height", type=int, default=DEFAULT_CAMERA_HEIGHT, help="Requested camera height.")
     parser.add_argument("--max-faces", type=int, default=5, help="Maximum faces to detect when unlocked.")
